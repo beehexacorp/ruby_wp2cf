@@ -199,9 +199,26 @@ def php_json_value(v)
   end
 end
 
-def php_json_fix(s) = s.gsub(" ", ' ').gsub(" ", ' ')
+def php_json_fix(s) = s.gsub("\u2028", '\u2028').gsub("\u2029", '\u2029')
 def json_enc(v) = php_json_fix(JSON.generate(php_json_value(v)))
-def json_pretty(v) = php_json_fix(JSON.pretty_generate(php_json_value(v), indent: '    '))
+def json_pretty(v)
+  format_json = lambda do |value, level|
+    indent = '    ' * level
+    next_indent = indent + '    '
+    case value
+    when Hash
+      next '[]' if value.empty?
+      inner = value.map { |key, child| "#{next_indent}#{json_enc(key.to_s)}: #{format_json.call(child, level + 1)}" }
+      "{\n#{inner.join(",\n")}\n#{indent}}"
+    when Array
+      next '[]' if value.empty?
+      inner = value.map { |child| next_indent + format_json.call(child, level + 1) }
+      "[\n#{inner.join(",\n")}\n#{indent}]"
+    else json_enc(value)
+    end
+  end
+  format_json.call(v, 0)
+end
 
 # ---------- files ----------
 def read_json(p, fallback = nil)
@@ -220,7 +237,6 @@ def write_file(p, v)
 end
 
 def write_json(p, v) = write_file(p, json_pretty(v) + "\n")
-def rrmdir(d) = (FileUtils.rm_rf(d) if File.directory?(d))
 
 # All files below dir: relative path ('/a/b') => size, sorted
 def list_files(dir)

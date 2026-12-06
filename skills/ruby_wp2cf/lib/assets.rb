@@ -20,7 +20,7 @@ class Assets
   end
 
   def asset?(p)
-    !p.nil? && p != '' && p.match?(ASSET_EXT) && !p.start_with?('/wp-admin') && !p.start_with?('/wp-json') &&
+    safe_path?(p) && p.match?(ASSET_EXT) && !p.start_with?('/wp-admin') && !p.start_with?('/wp-json') &&
       (p.start_with?(@base_path) || p.match?(%r{\A/(wp-content|wp-includes)/})) # subdirectory installs: stay inside the site
   end
 
@@ -34,6 +34,14 @@ class Assets
       p = site_path(u, base, @hosts)
       @queue[p] = true if asset?(p) && !@seen.key?(p)
     end
+    s.scan(/\b(?:src|href|data-src|data-lazy-src|poster)=["']([^"'\s]+)["']|\bsrcset=["']([^"']+)["']/i) do |one, set|
+      candidates = set ? set.split(',').filter_map { |entry| entry.split.first } : [one]
+      candidates.each do |u|
+        next if u.match?(%r{\A(?:[/#?{]|[a-z][a-z0-9+.-]*:)}i)
+        p = site_path(u, base, @hosts)
+        @queue[p] = true if asset?(p) && !@seen.key?(p)
+      end
+    end
   end
 
   def flush
@@ -43,7 +51,7 @@ class Assets
       todo = {}
       batch.each do |p|
         next if @seen.key?(p)
-        dest = @public_dir + p
+        dest = output_path(@public_dir, p)
         if File.file?(dest) && File.size(dest) > 0 && !p.end_with?('.css')
           @seen[p] = 'ok'
           next
@@ -84,12 +92,17 @@ class Assets
       logmsg('asset error', p, r['error']) if r['status'] == 0
       return
     end
+    if r['body'].empty?
+      @seen[p] = 'error'
+      logmsg('asset error', p, 'empty body')
+      return
+    end
     if r['body'].bytesize > MAX_FILE
       @seen[p] = 'too-large'
       logmsg('too large (>25MB), left on origin:', p)
       return
     end
-    dest = @public_dir + p
+    dest = output_path(@public_dir, p)
     FileUtils.mkdir_p(File.dirname(dest))
     if p.end_with?('.css')
       css = r['body'].dup.force_encoding(Encoding::UTF_8)

@@ -12,6 +12,7 @@ fail!('usage: export.rb --out <dir>', 2) if blank?(a['out'])
 ws = workspace(realpath_or(a['out']))
 survey = read_json(ws['survey'])
 fail!('run survey.rb first') unless survey
+fail!("not a WordPress site (see #{ws['survey']})", 3) if survey['isWordPress'] == false
 MAX = (a['max-pages'] || 5000).to_i
 CONC = (a['concurrency'] || 6).to_i
 SAMPLE = present?(a['sample'])
@@ -107,7 +108,7 @@ if blank?(crawl)
   truncated = 0
   queries = {}
   enqueue = lambda do |p|
-    return if p.nil? || p == '' || seen.key?(p)
+    return if !safe_path?(p) || seen.key?(p)
     return if !p.start_with?(base_path) || p.match?(skip_re) || assets.asset?(p)
     if seen.size >= MAX
       truncated += 1
@@ -265,12 +266,12 @@ restore_noscript = lambda do |html|
 end
 read_raw = ->(p) { hide_noscript.(utf8(File.binread("#{ws['raw']}/#{crawl['pages'][p]}"))) }
 
-frag = lambda do |html|
+frag = lambda do |html, page_url|
   h = relativize(restore_noscript.(html), hosts).strip
   next nil if h == ''
   id = hash36(h)
   fragments[id] ||= h
-  assets.collect(h)
+  assets.collect(h, page_url)
   id
 end
 
@@ -312,7 +313,7 @@ prepare = lambda do |p|
       probe = present?(src) ? src : "#{el['id']} #{bsubstr(el.content, 0, 300)}"
       next nil if probe.match?(DROP_SCRIPT)
     end
-    frag.(outer(el))
+    frag.(outer(el), page_url)
   end
   head = []
   if (hd = head_of(doc))
@@ -467,6 +468,7 @@ groups.each do |k, ps|
 end
 
 refs = ((crawl['sample'] || {})['references'] || []).to_h { |x| [x, true] }
+url_of = ->(p) { origin + enc_path((query_old[p] || p).split('?', 2).first) }
 pages = {}
 groups.each do |k, ps|
   ps.each do |p|
@@ -474,7 +476,7 @@ groups.each do |k, ps|
     pp_ = prepare.(p)
     doc = pp_['doc']
     rp = root_path[k]
-    node = rp ? node_at.(doc, rp) : nil
+    node = present?(rp) ? node_at.(doc, rp) : nil
     node ||= main_fallback.(doc)
     shell_id = nil
     if node == body_of(doc)
@@ -488,11 +490,11 @@ groups.each do |k, ps|
       shell_id = hash36(before + after)
       unless shells.key?(shell_id)
         shells[shell_id] = { 'before' => before, 'after' => after, 'sample' => p }
-        assets.collect(before + after)
+        assets.collect(before + after, url_of.call(p))
       end
     end
     body = relativize(body, hosts)
-    assets.collect(body)
+    assets.collect(body, url_of.call(p))
     pp_.delete('doc')
     pages[p] = pp_.merge('body' => body, 'shellId' => shell_id)
   end
@@ -521,12 +523,15 @@ pages.each_value do |c|
   c['body'] = to_origin.(restore_noscript.(c['body']))
   c['seo'] = restore_noscript.(c['seo'])
 end
-shells.each_value { |sh| assets.collect(sh['before'] + sh['after']) } # noscript contents (e.g. <img> fallbacks) were hidden while collecting
-pages.each_value { |c| assets.collect(c['body']) }
+shells.each_value { |sh| assets.collect(sh['before'] + sh['after'], url_of.call(sh['sample'] || '/')) } # noscript contents (e.g. <img> fallbacks) were hidden while collecting
+pages.each { |p, c| assets.collect(c['body'], url_of.call(p)) }
 cat_by_id = terms['categories'].to_h { |c| [c['id'], c['slug']] }
 tag_by_id = terms['tags'].to_h { |c| [c['id'], c['slug']] }
 user_by_id = terms['authors'].to_h { |c| [c['id'], c['slug']] }
-file_for = ->(p) { "#{ws['content']}/pages/#{(t = p.gsub(%r{\A/+|/+\z}, '')) == '' ? 'index' : t}.html" }
+file_for = ->(p) do
+  t = p.gsub(%r{\A/+|/+\z}, '')
+  output_path("#{ws['content']}/pages", "/#{t.empty? ? 'index' : t}.html")
+end
 kind_of = lambda do |cls|
   h = ->(w) { cls.match?(/\b#{w}\b/) }
   if h.('single-post') then 'post'
@@ -573,6 +578,7 @@ pages.each do |p, c|
     'lang' => c['lang'],
     'bodyClass' => c['bodyClass'],
     'shell' => c['shellId'],
+    'fullBody' => c['shellId'].nil? ? true : nil,
     'head' => c['head'], 'foot' => c['foot'],
     'seo' => nz.(c['seo']) # raw: absolute URLs stay valid after DNS cutover
   }

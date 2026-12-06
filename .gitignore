@@ -1,0 +1,4 @@
+/wp2cf-sites/
+/.bundle/
+.env
+.env.*

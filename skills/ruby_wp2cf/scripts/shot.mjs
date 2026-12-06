@@ -1,4 +1,4 @@
-// Screenshot helper for compare.php — the one Node piece (PHP cannot drive a browser). Usage: node shot.mjs jobs.json
+// Screenshot helper for compare.rb — the one Node piece (Ruby cannot drive a browser). Usage: node shot.mjs jobs.json
 // jobs.json = [{url, width, height, ua, out}]. Scrolls the page (lazy-loaded images), freezes animations, full-page PNG
 // clipped to 5000px. Writes {out, ok, height} lines as JSON to stdout.
 import fs from 'node:fs';

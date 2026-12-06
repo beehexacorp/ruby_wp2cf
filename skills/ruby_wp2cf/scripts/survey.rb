@@ -30,6 +30,48 @@ rest_root = nil
 rescue StandardError
   next
 end
+# Reject non-WordPress before the sitemap or any export.
+headers = home['headers']
+generator = qs(doc, 'meta[name=generator]')&.[]('content').to_s
+same_site = ->(part) do
+  html.scan(/(?:src|href)=["']([^"']*#{Regexp.escape(part)}[^"']*)["']/i)
+      .any? { |link,| site_path(link, origin, hosts) }
+end
+signals = [
+  ['WordPress REST API (wp/v2) answers', 'strong', Array(rest_root&.dig('namespaces')).include?('wp/v2')],
+  ['<meta name="generator"> says WordPress', 'strong', generator.match?(/\AWordPress\b/i)],
+  ['REST discovery link (rel="https://api.w.org/") in HTML or Link header', 'strong', !!api_link || headers['link'].to_s.include?('api.w.org')],
+  ['/wp-content/ assets served from this site', 'medium', same_site.call('/wp-content/')],
+  ['/wp-includes/ assets served from this site', 'medium', same_site.call('/wp-includes/')],
+  ['RSD / xmlrpc.php link or X-Pingback header', 'medium', html.match?(/xmlrpc\.php/i) || headers.key?('x-pingback')],
+  ['WordPress emoji / block library scripts', 'medium', html.match?(/wp-emoji-release|wp-block-library|wpemojiSettings/)]
+].map { |name, weight, found| { 'signal' => name, 'weight' => weight, 'found' => found } }
+found = signals.select { |signal| signal['found'] }
+wordpress = found.any? { |signal| signal['weight'] == 'strong' } || found.size >= 2
+hints = {
+  'Shopify' => /cdn\.shopify\.com|Shopify\.theme/, 'Wix' => /static\.wixstatic\.com|wix-code/,
+  'Squarespace' => /static1\.squarespace\.com|Squarespace/, 'Webflow' => /data-wf-site|webflow\.js|assets\.website-files\.com/,
+  'Drupal' => %r{/sites/default/files/|Drupal\.settings|drupal\.js}, 'Joomla' => %r{/media/jui/|/media/system/js/|content="Joomla},
+  'Ghost' => /ghost-(?:url|portal)|content="Ghost/, 'Next.js' => %r{__NEXT_DATA__|/_next/static/}, 'Nuxt' => /__NUXT__/,
+  'Gatsby' => /___gatsby/, 'Astro' => %r{/_astro/}, 'Hugo' => /content="Hugo/, 'Jekyll' => /content="Jekyll/,
+  'Magento' => %r{/static/version\d+/frontend/|mage/cookies|"Magento_\w+/js/},
+  'PrestaShop' => /var prestashop\b|\/modules\/ps_\w+\//, 'HubSpot CMS' => %r{/_hcms/|hubspotusercontent|hs-sites\.com},
+  'Framer' => /framerusercontent\.com/
+}.filter_map { |platform, re| platform if html.match?(re) }
+hints.unshift("generator: #{generator}") unless generator.empty? || generator.match?(/\AWordPress\b/i)
+check = {
+  'isWordPress' => wordpress, 'rule' => 'WordPress if at least 1 strong signal or 2 medium signals',
+  'signals' => signals, 'otherPlatformHints' => hints.uniq, 'server' => headers['server'],
+  'poweredBy' => headers['x-powered-by'], 'finalUrl' => home['url'], 'status' => home['status']
+}
+unless wordpress
+  write_json(ws['survey'], { 'input' => input, 'homeUrl' => home['url'], 'origin' => origin,
+                             'surveyedAt' => Time.now.utc.iso8601, 'isWordPress' => false, 'wordpressCheck' => check })
+  puts json_pretty('isWordPress' => false, 'wordpressCheck' => check)
+  fail!("#{origin} is not a WordPress site — nothing was migrated (#{ws['survey']})", 3)
+end
+logmsg("WordPress detected: #{found.map { |signal| signal['signal'] }.join('; ')}")
+
 rest_url = lambda do |route, q = ''|
   return nil unless rest
   return "#{origin}/?rest_route=#{route}#{q != '' ? "&#{q}" : ''}" if rest.include?('rest_route=')
@@ -134,7 +176,7 @@ survey = {
   'description' => rest_root && rest_root.key?('description') ? rest_root['description'] : '',
   'lang' => present?(l = qs(doc, 'html')&.[]('lang')) ? l : 'en',
   'generator' => qs(doc, 'meta[name=generator]')&.[]('content'),
-  'isWordPress' => !!(rest || html.match?(/wp-content|wp-includes/)),
+  'isWordPress' => true, 'wordpressCheck' => check, 'homeUrl' => home['url'],
   'rest' => rest, 'namespaces' => rest_root ? (rest_root['namespaces'] || []) : [],
   'seoPlugin' => seo_plugin,
   'types' => types, 'counts' => counts,
