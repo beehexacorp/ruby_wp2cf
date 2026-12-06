@@ -473,3 +473,31 @@ def head_of(doc) = doc.at_xpath('/html/head') || doc.at('head')
 def text_content(n) = n ? n.content.to_s : ''
 def esc_html(s) = s.to_s.gsub('&', '&amp;').gsub('<', '&lt;').gsub('>', '&gt;')
 def text_of(html) = text_content(body_of(dom("<body>#{html}"))).gsub(/\s+/, ' ').strip
+
+# Paths from URLs/frontmatter must stay within their output tree.
+def safe_path?(path)
+  path.is_a?(String) && path.start_with?('/') && !path.match?(/[\\\x00-\x1f\x7f]/) &&
+    (path.split('/') & %w[. ..]).empty?
+end
+
+def output_path(root, path)
+  fail!("unsafe output path: #{path.inspect}") unless safe_path?(path)
+  current = root
+  fail!("symlink output directory: #{current}") if File.symlink?(current)
+  path.split('/').reject(&:empty?).each do |segment|
+    current = File.join(current, segment)
+    fail!("symlink output path: #{current}") if File.symlink?(current)
+  end
+  current
+end
+
+# Keep the previous generation, without mixing stale files into a new build.
+def rotate_output(path)
+  return unless File.exist?(path) || File.symlink?(path)
+  require 'securerandom'
+  File.rename(path, "#{path}.previous-#{SecureRandom.hex(6)}")
+end
+
+def migration_json(ws, name, fallback = {})
+  read_json("#{ws['root']}/migration/#{name}.json", fallback)
+end

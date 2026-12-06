@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+B="$ROOT/skills/ruby_wp2cf/scripts"
+CMD=${1:-help}
+if (($#)); then shift; fi
+case "$CMD" in
+  --version|-V) echo 'wp2cf (Ruby edition) 0.1.0'; exit ;;
+  help|--help|-h)
+    cat <<'HELP'
+wp2cf: migrate WordPress to static assets on Cloudflare Workers
+  migrate <url> [workspace] [--full]    sample of 3 pages unless --full
+  survey <url> --out <ws>               WordPress check + inventory
+  export --out <ws>                     REST + crawl, export content and assets
+  scaffold --out <ws>                   Worker config, redirects and headers
+  build --out <ws> [--preview]          write dist/
+  verify --out <ws> [--strict-links]    coverage and asset checks
+  compare --out <ws> --target <url>     visual diff
+  deploy <ws> preview|production       deploy with Wrangler
+  summary <ws>                          JSON summary
+HELP
+    exit ;;
+  migrate) exec bash "$B/run.sh" "$@" ;;
+  deploy) exec bash "$B/deploy.sh" "$@" ;;
+  survey|export|scaffold|build|verify|compare|summary)
+    cfg="${WP2CF_CONFIG:-$HOME/.config/wp2cf/env}"
+    if [[ -f "$cfg" ]]; then set -a; source "$cfg"; set +a; fi
+    exec ruby "$B/$CMD.rb" "$@" ;;
+  *) echo "Unknown command: $CMD (see wp2cf help)" >&2; exit 2 ;;
+esac

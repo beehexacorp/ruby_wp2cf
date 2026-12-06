@@ -499,7 +499,7 @@ groups.each do |k, ps|
 end
 
 # ---------- 4. Write content ----------
-rrmdir("#{ws['content']}/pages")
+rotate_output("#{ws['content']}/pages")
 # sample: links to pages that were not migrated go to the live site, so the demo has no dead links
 migrated = {}
 pages.each_key { |p| migrated[p.sub(%r{/+\z}, '').then { |x| x == '' ? '/' : x }] = true }
@@ -576,6 +576,7 @@ pages.each do |p, c|
     'head' => c['head'], 'foot' => c['foot'],
     'seo' => nz.(c['seo']) # raw: absolute URLs stay valid after DNS cutover
   }
+  fail!("unsafe permalink: #{p.inspect}") unless safe_path?(p)
   write_file(file_for.(p), frontmatter(fm, c['body']))
   index << { 'permalink' => p, 'kind' => fm['kind'], 'title' => fm['title'], 'date' => fm['date'], 'forms' => c['forms'].size, 'shell' => fm['shell'] }
 end
