@@ -21,7 +21,7 @@ php=$!
 rc=0
 wait "$ruby" || rc=1
 wait "$php" || rc=1
-if ((rc)); then tail -40 "$work/"{ruby,php}.log; exit "$rc"; fi
+if ((rc)); then tail -n 40 "$work/"{ruby,php}.log; exit "$rc"; fi
 python3 - "$work" <<'PY'
 import json
 from pathlib import Path

@@ -109,7 +109,7 @@ def http_one(url, o = {})
   end
   s = r['status']
   # a 200 with an empty body (some origins do this under concurrent load) is a failed fetch, not an empty file
-  if s >= 200 && s < 300 && s != 204 && r['body'] == '' && r['headers']['content-length'] != '0'
+  if s >= 200 && s < 300 && s != 204 && r['body'] == ''
     r['status'] = 0
     r['error'] = 'empty body'
   end

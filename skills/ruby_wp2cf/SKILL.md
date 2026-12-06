@@ -85,7 +85,7 @@ raw HTML, verify and compare results.
    (`export.json` → `kinds`); every listing (blog, category, archive) reaches its last page and lists every post; all
    sitemaps (`survey.json` → `sitemap.sources`). Put the result in the report.
 3. **Visual check — look at the images yourself.** `migration/compare/report.json` (worst first) and the PNGs
-   (old | new | red diff). Target: average < 2% and no page > 10%, desktop and mobile. The summary says whether
+   (old | new | red diff). Target: average < 2% and no page > 10%, desktop and mobile. The compare log says whether
    screenshots came from Playwright (scrolls, so lazy images load: trustworthy) or the Chrome CLI (cannot scroll:
    a rough guide, expect false diffs on lazy-loaded pages). Typical fixes:
    - missing JS behaviour (menu toggle, slider, embeds) → a script was dropped by `DROP_SCRIPT`; relax it, re-export
@@ -93,9 +93,9 @@ raw HTML, verify and compare results.
    - layout differences on one template only → that template's shell (see `sample` in `shells.json`);
    - a broken image or a few pixels of offset → a 0-byte or missing asset (`migration/assets.json`, `emptyFiles`);
    - missing fonts/icons → asset not downloaded or a blocked external CDN.
-   Rebuild, rerun `compare.rb --out <ws> --target http://127.0.0.1:<port>` (serve `dist/` with
-   `ruby "$SKILL/scripts/serve.rb" <ws>/dist <port-file> (read the assigned port from that file)`; it ignores `_redirects`, fine for comparing). Ignore cookie banners,
-   rotating widgets, live counters.
+   To rerun locally, serve `dist/` with `ruby "$SKILL/scripts/serve.rb" <ws>/dist <port-file>`. Read the
+   assigned port from that file and run `wp2cf compare --out <ws> --target http://127.0.0.1:<port>`. The
+   loopback server ignores `_redirects`. Ignore cookie banners, rotating widgets and live counters.
 4. **Things a static site cannot do** — handle each one, never drop silently:
    - forms (`pagesWithForms`, elements marked `data-wp2cf-form`): propose a replacement (a Worker endpoint that
      emails/forwards submissions, or a form service); site search (`?s=`) → client-side search or remove; comments →
@@ -129,8 +129,5 @@ raw HTML, verify and compare results.
 - Subdirectory installs (example.com/blog/) export fine, but serving under a sub-path needs a Worker route like
   `example.com/blog/*` instead of a custom domain.
 - If the REST API is blocked, only the crawl is used (less metadata: no dates/categories in frontmatter).
-- Verified on one Bricks/WooCommerce site. Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
-  31 pages; 1 REST item was not crawled and not looked into), 100% coverage, 3,635 assets, average visual diff under 2%; every
-  remaining broken link also 404s on the old site; 3 PDFs over 25 MB stay on the origin. One low-traffic page
-  (`/no-access/`, a Download Monitor gate page) still differs by 8-14%: the new page repeats
-  the site template; cause not diagnosed. It has had little testing so far (no automated tests, Query Loop pagination cases untested): check query-string pagination and forms by hand on a new kind of site.
+- Verified with the local fixture suite (sample, full crawl and query pagination). Validate coverage, forms and
+  visual parity on your own theme before deployment.

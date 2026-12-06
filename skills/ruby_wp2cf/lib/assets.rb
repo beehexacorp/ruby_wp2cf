@@ -37,7 +37,7 @@ class Assets
     s.scan(/\b(?:src|href|data-src|data-lazy-src|poster)=["']([^"'\s]+)["']|\bsrcset=["']([^"']+)["']/i) do |one, set|
       candidates = set ? set.split(',').filter_map { |entry| entry.split.first } : [one]
       candidates.each do |u|
-        next if u.match?(%r{\A(?:[/#?{]|[a-z][a-z0-9+.-]*:)}i)
+        next if u.match?(%r{\A(?:[/#?\{]|[a-z][a-z0-9+.-]*:)}i)
         p = site_path(u, base, @hosts)
         @queue[p] = true if asset?(p) && !@seen.key?(p)
       end
