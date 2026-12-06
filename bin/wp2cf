@@ -2,6 +2,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 B="$ROOT/skills/ruby_wp2cf/scripts"
+# Ruby may live outside a plain PATH (snap or a version manager); WP2CF_RUBY overrides.
+if [[ -n "${WP2CF_RUBY:-}" ]]; then export PATH="$(dirname "$WP2CF_RUBY"):$PATH"
+elif ! command -v ruby >/dev/null 2>&1; then
+  for d in /snap/bin /usr/local/bin "$HOME/.rbenv/shims" "$HOME/.local/share/mise/shims"; do
+    if [[ -x "$d/ruby" ]]; then export PATH="$d:$PATH"; break; fi
+  done
+fi
 CMD=${1:-help}
 if (($#)); then shift; fi
 case "$CMD" in
