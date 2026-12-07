@@ -6,7 +6,19 @@ Give it a URL. It keeps **every old URL**, downloads all media and theme assets,
 
 It is also a [Claude Code](https://claude.com/claude-code) skill, so an AI agent can run and supervise a migration.
 
-> **Status: early (0.1.0).** Local fixtures cover sample and full migrations. Real themes and plugins still need validation.
+> **Status: early (0.1.0).** Output is byte-identical to [php_wp2cf](https://github.com/beehexacorp/php_wp2cf) 0.1.3 on the test fixtures and on a saved workspace of a real Bricks site (see [Tests](#tests)). More real themes and plugins still need validation.
+
+## Results
+
+Sample run (3 pages) on the rich local fixture (`test/pipeline-parity.sh`, Playwright screenshots, desktop + mobile):
+
+| Edition | URL coverage | Average visual diff | Comparisons |
+| :-- | :-- | :-- | :-- |
+| Ruby (this repo) | 100% (3/3) | 0.00% | 6 |
+| PHP (php_wp2cf 0.1.3) | 100% (3/3) | 0.00% | 6 |
+
+`content/`, `public/` and `dist/` are byte-identical between the two editions in full and sample mode, and so are the
+`migration/*.json` reports (apart from timestamps).
 
 ## Names
 
@@ -27,11 +39,19 @@ The skill is called `ruby_wp2cf` so it does not clash with the Node/Astro skill 
 
 ## Requirements
 
-- Ruby 3.3+, Nokogiri (the only application gem) and Bash.
+- Ruby 3.3+, Nokogiri (the only application gem) and Bash. `bin/wp2cf` also finds a Ruby that is not on `PATH` in `/snap/bin`, `/usr/local/bin`, rbenv or mise shims; set `WP2CF_RUBY=/path/to/ruby` to pick one.
 - Node and Playwright for scrolling screenshots, or Chrome/Chromium for the non-scrolling fallback.
 - Node with npx and existing Cloudflare credentials only for deployment.
 
-[php_wp2cf](https://github.com/beehexacorp/php_wp2cf) uses PHP and GD. Ruby uses Net::HTTP, Nokogiri's HTML5 parser and a Ruby PNG pixel diff. Both use their own static generator and compatible pipeline formats. The original [wp2cf](https://github.com/beehexacorp/wp2cf) uses Node and Astro to build. Here Node is only used for Wrangler and the Playwright screenshot helper.
+### How it differs from php_wp2cf and wp2cf
+
+- **php_wp2cf** is the reference: this edition is a line-by-line port of its scripts and writes the same files byte for byte. PHP uses curl, `Dom\HTMLDocument` (Lexbor) and GD; Ruby uses Net::HTTP, Nokogiri's HTML5 parser and a small pure-Ruby PNG reader/writer for the pixel diff.
+- **wp2cf** (the original) builds with Node and Astro. Here Node is only used for Wrangler (deploy) and the Playwright screenshot helper `scripts/shot.mjs`.
+- What it takes to match PHP byte for byte is in `lib/util.rb`: an HTML serializer that writes like PHP 8.4+ Dom, selectors that follow Lexbor (no `<template>` content, case-insensitive `rel`/`type` values), a `json_encode`-compatible encoder, PHP's `html_entity_decode`, `trim` and `/u` whitespace rules, and PHP's `mt_rand` for the compare sample.
+
+### Why Nokogiri
+
+Ruby's standard library has no HTML5 parser (REXML is XML only). Splitting pages into shell and content needs the same tree a browser — and PHP's Lexbor parser — builds from real-world, often invalid markup. Nokogiri ships gumbo, a spec-compliant HTML5 parser, plus CSS selectors. It is the only gem; HTTP, JSON, zlib (PNG) and threads come from the standard library.
 
 ## Install
 
@@ -44,6 +64,8 @@ wp2cf --version
 mkdir -p ~/.claude/skills
 ln -s "$PWD/ruby_wp2cf/skills/ruby_wp2cf" ~/.claude/skills/ruby_wp2cf
 ```
+
+The symlink makes the skill available as `/ruby_wp2cf <url>` in Claude Code; `git pull` in the checkout updates it.
 
 The agent instructions are in [the skill](skills/ruby_wp2cf/SKILL.md).
 
@@ -113,11 +135,18 @@ A static site cannot do everything WordPress did. The tool flags these instead o
 
 ## Tests
 
-`test/build-parity.sh [exported-workspace]` builds identical input with Ruby and PHP and reports any differences in the entire output tree. It uses a small fixture when no workspace is given. Set `PHP_WP2CF_REPO` if the PHP checkout is not at `../php_wp2cf`.
+All tests run on loopback fixtures served by Python 3 and never deploy. Set `PHP_WP2CF_REPO` if the PHP checkout is not at `../php_wp2cf`.
 
-`test/sample-parity.sh` compares both sample migrations on a loopback fixture without deployment. `test/full-smoke.sh` covers full crawl, nested assets, query pagination and non-WordPress rejection. These tests use Python 3 to serve the fixture.
+| Test | What it checks |
+| :-- | :-- |
+| `test/pipeline-parity.sh` | full and sample migrations of both editions on the rich fixture (`test/fixture.py --rich`: Vietnamese percent-encoded URLs, entities, nbsp, inline SVG with xlink, `<template>`, `<noscript>`, srcset, relative images, forms, `?paged=2` / `?query-9-page=2` links, a Vietnamese page with a pagination alias); diffs `content/`, `public/`, `dist/` and prints the results table. `WP2CF_NO_COMPARE=1` skips screenshots. |
+| `test/export-parity.sh <workspace>` | re-runs export `--no-crawl`, scaffold and build of both editions on copies of a saved workspace (raw HTML kept in `migration/raw`), so live-site drift is excluded. Sample workspaces still ask the site's REST API for a few records. |
+| `test/build-parity.sh [workspace]` | builds identical input with both editions (small fixture by default). |
+| `test/sample-parity.sh` | both sample migrations with the visual compare, then build parity. |
+| `test/full-smoke.sh` | full crawl, nested CSS assets, query pagination and non-WordPress rejection (exit 3). |
 
-Rebuilds and re-exports keep the replaced output directories as `*.previous-*` siblings rather than deleting them. The exact shell split can differ across HTML parsers even when rendered output agrees.
+Last results: pipeline parity identical in full (12 content / 10 public / 21 dist files) and sample mode (7 / 9 / 15);
+export parity on a saved sample workspace of a real Bricks site identical (7 content / 163 public / 169 dist files).
 
 ## Responsible use
 
