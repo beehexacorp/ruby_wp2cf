@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `test/export-parity.sh` is fully offline: all HTTP goes to a closed local proxy port and the saved `public/` is reused, so it never contacts the site the workspace came from.
+- HTTP reads `http_proxy` / `https_proxy` / `all_proxy` / `no_proxy` like curl; through a proxy the target host is no longer resolved locally (no DNS lookup).
+
 ## 0.1.0 (early)
 
 - First Ruby edition, covering survey and WordPress detection, REST and crawl export, Worker scaffolding, static build, URL verification, visual comparison and the Wrangler deployment command.

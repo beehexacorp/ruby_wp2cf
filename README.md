@@ -140,7 +140,7 @@ All tests run on loopback fixtures served by Python 3 and never deploy. Set `PHP
 | Test | What it checks |
 | :-- | :-- |
 | `test/pipeline-parity.sh` | full and sample migrations of both editions on the rich fixture (`test/fixture.py --rich`: Vietnamese percent-encoded URLs, entities, nbsp, inline SVG with xlink, `<template>`, `<noscript>`, srcset, relative images, forms, `?paged=2` / `?query-9-page=2` links, a Vietnamese page with a pagination alias); diffs `content/`, `public/`, `dist/` and prints the results table. `WP2CF_NO_COMPARE=1` skips screenshots. |
-| `test/export-parity.sh <workspace>` | re-runs export `--no-crawl`, scaffold and build of both editions on copies of a saved workspace (raw HTML kept in `migration/raw`), so live-site drift is excluded. Sample workspaces still ask the site's REST API for a few records. |
+| `test/export-parity.sh <workspace>` | re-runs export `--no-crawl`, scaffold and build of both editions on copies of a saved workspace (raw HTML kept in `migration/raw`), so live-site drift is excluded. Fully offline: all HTTP goes to a closed local proxy port (REST lookups and asset downloads fail the same way in both editions) and the saved `public/` is reused; it never contacts the site the workspace came from. |
 | `test/build-parity.sh [workspace]` | builds identical input with both editions (small fixture by default). |
 | `test/sample-parity.sh` | both sample migrations with the visual compare, then build parity. |
 | `test/full-smoke.sh` | full crawl, nested CSS assets, query pagination and non-WordPress rejection (exit 3). |

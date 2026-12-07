@@ -101,15 +101,31 @@ def http_uri(url)
   URI.parse(u.force_encoding(Encoding::UTF_8))
 end
 
+# Proxy from the environment the way curl reads it (http_proxy, https_proxy, all_proxy, no_proxy). Not Net::HTTP's
+# own :ENV lookup, which resolves the target host first to skip loopback addresses.
+def env_proxy(uri)
+  v = uri.scheme == 'https' ? (ENV['https_proxy'] || ENV['HTTPS_PROXY']) : ENV['http_proxy']
+  v = ENV['all_proxy'] || ENV['ALL_PROXY'] if v.nil? || v.empty?
+  return nil if v.nil? || v.empty?
+  no = ENV['no_proxy'] || ENV['NO_PROXY']
+  return nil if no && !no.empty? && (no.strip == '*' || !URI::Generic.use_proxy?(uri.hostname, uri.hostname, uri.port, no))
+  URI.parse(v.include?('://') ? v : "http://#{v}")
+end
+
 def http_request(url, accept: nil)
   cur = url
   redirects = 0
   loop do
     uri = http_uri(cur)
     raise 'unsupported scheme' unless uri.is_a?(URI::HTTP)
-    ip = Addrinfo.getaddrinfo(uri.host, nil, Socket::AF_INET, :STREAM).first&.ip_address or raise "no IPv4 address for #{uri.host}"
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.ipaddr = ip
+    proxy = env_proxy(uri)
+    if proxy
+      # Like curl: through a proxy the proxy resolves the host, so no local DNS lookup is made.
+      http = Net::HTTP.new(uri.host, uri.port, proxy.hostname, proxy.port, proxy.user, proxy.password)
+    else
+      http = Net::HTTP.new(uri.host, uri.port, nil)
+      http.ipaddr = Addrinfo.getaddrinfo(uri.host, nil, Socket::AF_INET, :STREAM).first&.ip_address or raise "no IPv4 address for #{uri.host}"
+    end
     http.use_ssl = uri.scheme == 'https'
     http.open_timeout = 20
     http.read_timeout = 120
