@@ -114,3 +114,50 @@ module ScreenshotPNG
     (100.0 * bad / (width * height)).round(2)
   end
 end
+
+# PHP 7.1+ mt_srand($seed) / mt_rand($min, $max): MT19937 + PHP's unbiased range reduction, so the Ruby and PHP
+# editions pick the same sample pages.
+class MtRand
+  def initialize(seed)
+    @s = Array.new(624, 0)
+    @s[0] = seed & 0xffffffff
+    (1...624).each { |i| @s[i] = (1_812_433_253 * (@s[i - 1] ^ (@s[i - 1] >> 30)) + i) & 0xffffffff }
+    reload
+  end
+
+  def u32
+    reload if @left.zero?
+    @left -= 1
+    y = @s[@next]
+    @next += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9d2c5680
+    y ^= (y << 15) & 0xefc60000
+    (y ^ (y >> 18)) & 0xffffffff
+  end
+
+  def range(lo, hi)
+    umax = hi - lo
+    r = u32
+    return r + lo if umax == 0xffffffff
+    umax += 1
+    if (umax & (umax - 1)) != 0
+      limit = 0xffffffff - (0xffffffff % umax) - 1
+      r = u32 while r > limit
+    end
+    r % umax + lo
+  end
+
+  private
+
+  def twist(m, u, v) = (m ^ (((u & 0x80000000) | (v & 0x7fffffff)) >> 1) ^ ((-(v & 1)) & 0x9908b0df)) & 0xffffffff
+
+  def reload
+    s = @s
+    (0...(624 - 397)).each { |i| s[i] = twist(s[i + 397], s[i], s[i + 1]) }
+    ((624 - 397)...623).each { |i| s[i] = twist(s[i - 227], s[i], s[i + 1]) }
+    s[623] = twist(s[396], s[623], s[0])
+    @left = 624
+    @next = 0
+  end
+end

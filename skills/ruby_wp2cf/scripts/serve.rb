@@ -2,6 +2,7 @@
 require_relative '../lib/util'
 
 dist, port_file = ARGV
+def safe_path?(path) = path.start_with?('/') && !path.match?(/[\\\x00-\x1f\x7f]/) && (path.split('/') & %w[. ..]).empty?
 server = TCPServer.new('127.0.0.1', 0)
 write_file(port_file, server.addr[1].to_s)
 types = { '.html' => 'text/html; charset=utf-8', '.css' => 'text/css', '.js' => 'text/javascript', '.mjs' => 'text/javascript',

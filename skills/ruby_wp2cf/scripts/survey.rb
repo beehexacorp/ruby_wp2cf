@@ -52,7 +52,7 @@ hints = {
   'Shopify' => /cdn\.shopify\.com|Shopify\.theme/, 'Wix' => /static\.wixstatic\.com|wix-code/,
   'Squarespace' => /static1\.squarespace\.com|Squarespace/, 'Webflow' => /data-wf-site|webflow\.js|assets\.website-files\.com/,
   'Drupal' => %r{/sites/default/files/|Drupal\.settings|drupal\.js}, 'Joomla' => %r{/media/jui/|/media/system/js/|content="Joomla},
-  'Ghost' => /ghost-(?:url|portal)|content="Ghost/, 'Next.js' => %r{__NEXT_DATA__|/_next/static/}, 'Nuxt' => /__NUXT__/,
+  'Ghost' => /ghost-(?:url|portal)|content="Ghost/, 'Next.js' => %r{__NEXT_DATA__|/_next/static/}, 'Nuxt' => %r{__NUXT__|/_nuxt/},
   'Gatsby' => /___gatsby/, 'Astro' => %r{/_astro/}, 'Hugo' => /content="Hugo/, 'Jekyll' => /content="Jekyll/,
   'Magento' => %r{/static/version\d+/frontend/|mage/cookies|"Magento_\w+/js/},
   'PrestaShop' => /var prestashop\b|\/modules\/ps_\w+\//, 'HubSpot CMS' => %r{/_hcms/|hubspotusercontent|hs-sites\.com},
@@ -66,9 +66,21 @@ check = {
 }
 unless wordpress
   write_json(ws['survey'], { 'input' => input, 'homeUrl' => home['url'], 'origin' => origin,
-                             'surveyedAt' => Time.now.utc.iso8601, 'isWordPress' => false, 'wordpressCheck' => check })
-  puts json_pretty('isWordPress' => false, 'wordpressCheck' => check)
-  fail!("#{origin} is not a WordPress site — nothing was migrated (#{ws['survey']})", 3)
+                             'surveyedAt' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S+00:00'), 'isWordPress' => false, 'wordpressCheck' => check })
+  line = ->(s) { format('  [%s] %-6s %s', s['found'] ? 'x' : ' ', s['weight'], s['signal']) }
+  $stderr.puts([
+    '', "wp2cf: #{origin} is NOT a WordPress site — nothing was migrated.", '',
+    "  URL checked : #{home['url']} (HTTP #{home['status']})",
+    "  Rule        : #{check['rule']}", '  Signals     :',
+    *signals.map(&line),
+    "  Looks like  : #{hints.empty? ? 'no known platform marker' : hints.uniq.join(', ')}",
+    "  Server      : #{check['server'] || '-'}#{present?(check['poweredBy']) ? " / #{check['poweredBy']}" : ''}",
+    "  Report      : #{ws['survey']}", '',
+    'wp2cf only migrates WordPress sites. If this is WordPress behind a proxy or with these markers removed,',
+    'check that the homepage HTML or /wp-json/ is reachable without login.', ''
+  ].join("\n"))
+  puts php_json({ 'isWordPress' => false, 'wordpressCheck' => check }, pretty: true, unicode: false)
+  exit 3
 end
 logmsg("WordPress detected: #{found.map { |signal| signal['signal'] }.join('; ')}")
 
@@ -89,9 +101,9 @@ skip_types = %w[attachment wp_block wp_template wp_template_part wp_navigation w
 if rest
   begin
     d, = http_json(rest_url.('/wp/v2/types'))
-    d.each_value do |t|
+    (d.is_a?(Hash) ? d.values : Array(d)).each do |t|
       next if skip_types.include?(t['slug'])
-      types << { 'slug' => t['slug'], 'rest_base' => t['rest_base'], 'name' => t['name'], 'hierarchical' => t.fetch('hierarchical', false) || false, 'viewable' => t.key?('viewable') ? t['viewable'] : true }
+      types << { 'slug' => t['slug'], 'rest_base' => t['rest_base'], 'name' => t['name'], 'hierarchical' => t['hierarchical'].nil? ? false : t['hierarchical'], 'viewable' => t['viewable'].nil? ? true : t['viewable'] }
     end
   rescue StandardError
     types = [{ 'slug' => 'post', 'rest_base' => 'posts' }, { 'slug' => 'page', 'rest_base' => 'pages' }]
@@ -169,14 +181,14 @@ risks << 'Very large media library: Workers static assets max ~20k files per ver
 sitemap_urls = sitemap_urls.sort.to_h
 sitemap_queries = sitemap_queries.sort.to_h
 seo_plugin = (rest_root && rest_root['namespaces'] || []).find { |n| n.match?(/yoast|rankmath|aioseo|seopress/i) }
-name = rest_root && rest_root.key?('name') ? rest_root['name'] : (present?(v = qs(doc, 'meta[property="og:site_name"]')&.[]('content')) ? v : text_content(qs(doc, 'title')).strip)
+name = rest_root && !rest_root['name'].nil? ? rest_root['name'] : (present?(v = qs(doc, 'meta[property="og:site_name"]')&.[]('content')) ? v : php_trim(text_content(qs(doc, 'title'))))
 survey = {
-  'input' => input, 'origin' => origin, 'hosts' => hosts, 'surveyedAt' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S+00:00'),
+  'input' => input, 'homeUrl' => home['url'], 'origin' => origin, 'hosts' => hosts, 'surveyedAt' => Time.now.utc.strftime('%Y-%m-%dT%H:%M:%S+00:00'),
   'name' => name,
-  'description' => rest_root && rest_root.key?('description') ? rest_root['description'] : '',
+  'description' => rest_root && !rest_root['description'].nil? ? rest_root['description'] : '',
   'lang' => present?(l = qs(doc, 'html')&.[]('lang')) ? l : 'en',
   'generator' => qs(doc, 'meta[name=generator]')&.[]('content'),
-  'isWordPress' => true, 'wordpressCheck' => check, 'homeUrl' => home['url'],
+  'isWordPress' => true, 'wordpressCheck' => check,
   'rest' => rest, 'namespaces' => rest_root ? (rest_root['namespaces'] || []) : [],
   'seoPlugin' => seo_plugin,
   'types' => types, 'counts' => counts,
@@ -188,5 +200,5 @@ survey = {
   'risks' => risks
 }
 write_json(ws['survey'], survey)
-logmsg("surveyed #{origin}: REST #{rest ? 'yes' : 'NO'}, #{json_enc(counts)}, sitemap #{sitemap_urls.size} URLs, theme #{theme.join(',')}")
-puts json_pretty(survey.merge('sitemapPaths' => "(#{sitemap_urls.size} paths)"))
+logmsg("surveyed #{origin}: REST #{rest ? 'yes' : 'NO'}, #{php_json(counts, slashes: false, unicode: false)}, sitemap #{sitemap_urls.size} URLs, theme #{theme.join(',')}")
+puts php_json(survey.merge('sitemapPaths' => "(#{sitemap_urls.size} paths)"), pretty: true, unicode: false)

@@ -3,7 +3,7 @@
 # CSS is parsed for url()/@import and fetched recursively; absolute site URLs inside CSS are relativized.
 # Port of lib/assets.php (php_wp2cf 0.1.3).
 
-ASSET_EXT = /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|tiff?|css|js|mjs|json|map|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|m4a|pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|txt|xml|gz)\z/i
+ASSET_EXT = /\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|tiff?|css|js|mjs|json|map|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|m4a|pdf|docx?|xlsx?|pptx?|zip|rar|7z|csv|txt|xml|gz)\n?\z/i
 MAX_FILE = 25 * 1024 * 1024 # Workers static assets per-file limit
 
 class Assets
@@ -20,13 +20,13 @@ class Assets
   end
 
   def asset?(p)
-    safe_path?(p) && p.match?(ASSET_EXT) && !p.start_with?('/wp-admin') && !p.start_with?('/wp-json') &&
+    !p.nil? && p != '' && p.match?(ASSET_EXT) && !p.start_with?('/wp-admin') && !p.start_with?('/wp-json') &&
       (p.start_with?(@base_path) || p.match?(%r{\A/(wp-content|wp-includes)/})) # subdirectory installs: stay inside the site
   end
 
   # Scan an HTML/CSS/JSON string for same-site asset URLs and queue them.
   def collect(str, base = nil)
-    return if str.nil? || str == ''
+    return if blank?(str)
     base ||= @origin
     s = str.gsub('\/', '/')
     s.scan(%r{(?:https?:)?//[^\s"'()<>,]+|(?<=["'(\s,=])/(?!/)[^\s"'()<>,]+}) do
@@ -35,9 +35,10 @@ class Assets
       @queue[p] = true if asset?(p) && !@seen.key?(p)
     end
     s.scan(/\b(?:src|href|data-src|data-lazy-src|poster)=["']([^"'\s]+)["']|\bsrcset=["']([^"']+)["']/i) do |one, set|
-      candidates = set ? set.split(',').filter_map { |entry| entry.split.first } : [one]
+      candidates = present?(set) ? set.split(',').map { |entry| php_trim(entry).split(/\s+/)[0].to_s } : [one.to_s]
       candidates.each do |u|
-        next if u.match?(%r{\A(?:[/#?\{]|[a-z][a-z0-9+.-]*:)}i)
+        u = u.gsub('&amp;', '&')
+        next if u == '' || u.match?(%r{\A(?:[/#?\{]|[a-z][a-z0-9+.-]*:)}i)
         p = site_path(u, base, @hosts)
         @queue[p] = true if asset?(p) && !@seen.key?(p)
       end
@@ -51,7 +52,7 @@ class Assets
       todo = {}
       batch.each do |p|
         next if @seen.key?(p)
-        dest = output_path(@public_dir, p)
+        dest = @public_dir + p
         if File.file?(dest) && File.size(dest) > 0 && !p.end_with?('.css')
           @seen[p] = 'ok'
           next
@@ -69,7 +70,7 @@ class Assets
   def collect_css(css, base)
     css.scan(/url\(\s*(['"]?)([^'")]+)\1\s*\)|@import\s+(['"])([^'"]+)\3/) do
       m = Regexp.last_match
-      u = (present?(m[2]) ? m[2] : m[4].to_s).strip
+      u = php_trim(present?(m[2]) ? m[2] : m[4].to_s)
       next if u == '' || u.start_with?('data:')
       p = site_path(u, base, @hosts)
       @queue[p] = true if asset?(p) && !@seen.key?(p)
@@ -92,25 +93,26 @@ class Assets
       logmsg('asset error', p, r['error']) if r['status'] == 0
       return
     end
-    if r['body'].empty?
-      @seen[p] = 'error'
-      logmsg('asset error', p, 'empty body')
-      return
-    end
     if r['body'].bytesize > MAX_FILE
       @seen[p] = 'too-large'
       logmsg('too large (>25MB), left on origin:', p)
       return
     end
-    dest = output_path(@public_dir, p)
-    FileUtils.mkdir_p(File.dirname(dest))
+    dest = @public_dir + p
+    body = r['body']
     if p.end_with?('.css')
-      css = r['body'].dup.force_encoding(Encoding::UTF_8)
-      css = r['body'].b unless css.valid_encoding? # keep the original bytes (PHP writes them untouched)
+      css = body.dup.force_encoding(Encoding::UTF_8)
+      css = body.b unless css.valid_encoding? # keep the original bytes (PHP writes them untouched)
       collect_css(css, url)
-      File.binwrite(dest, relativize(css, @hosts))
-    else
-      File.binwrite(dest, r['body'])
+      body = relativize(css, @hosts)
+    end
+    begin
+      FileUtils.mkdir_p(File.dirname(dest))
+      File.binwrite(dest, body)
+    rescue SystemCallError
+      @seen[p] = 'error'
+      logmsg('asset not written', p, '(a file and a folder share this path, or the disk is full)')
+      return
     end
     @seen[p] = 'ok'
   end

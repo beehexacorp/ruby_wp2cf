@@ -10,10 +10,10 @@ def executable(name)
 end
 
 a = cli_args
-fail!('usage: compare --out <ws> --target <url>', 2) unless present?(a['target'])
-ws = workspace(File.expand_path(a['out'] || '.'))
+ws = workspace(realpath_or(a['out'] || '.'))
+fail!('usage: compare.rb --out <dir> --target <url>', 2) unless present?(a['target'])
 out = "#{ws['root']}/migration/compare"
-rotate_output(out)
+rrmdir(out)
 FileUtils.mkdir_p(out)
 report = []
 Dir.mktmpdir('wp2cf-ruby-compare') do |tmp|
@@ -25,24 +25,36 @@ Dir.mktmpdir('wp2cf-ruby-compare') do |tmp|
   chrome = [ENV['WP2CF_CHROME'], 'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome'].filter_map { |c| executable(c) }.first ||
            Dir.glob(File.expand_path('~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome')).first
   unless playwright || chrome
-    reason = 'no usable Playwright or Chrome/Chromium browser'
-    fix = 'Install Playwright and its Chromium browser, or set WP2CF_CHROME to a Chrome executable.'
+    reason = if node.nil? then 'no browser: Node is not installed (Playwright) and no Chrome/Chromium binary was found'
+             elsif present?(ENV['WP2CF_NO_PLAYWRIGHT']) then 'no browser: WP2CF_NO_PLAYWRIGHT is set and no Chrome/Chromium binary was found'
+             else 'no browser: Playwright is not installed for Node and no Chrome/Chromium binary was found'
+             end
+    fix = 'Install Playwright (npm i -g playwright && npx playwright install chromium) or a Chrome/Chromium binary, or set WP2CF_CHROME=/path/to/chrome'
     write_json("#{out}/report.json", [{ skipped: true, reason: reason, fix: fix }])
     fail!("compare skipped: #{reason}. #{fix}", 2)
   end
-  logmsg("screenshots via #{playwright ? 'Playwright' : 'Chrome CLI (no scrolling)'}")
+  logmsg("screenshots via #{playwright ? 'Playwright' : "Chrome CLI (#{chrome}): no scrolling, numbers are a rough guide"}")
   survey = read_json(ws['survey']) || fail!('run survey first')
   index = migration_json(ws, 'index', [])
   base = read_json("#{ws['data']}/site.json", {})['basePath'] || '/'
   paths = if present?(a['paths'])
             a['paths'].split(',')
           else
-            seed = [base, *index.uniq { |row| row['kind'] }.map { |row| row['permalink'] }].uniq
-            seed + (index.map { |row| row['permalink'] } - seed).sample([a.fetch('n', 12).to_i - seed.size, 0].max, random: Random.new(7))
+            n = (a['n'] || 12).to_i
+            by_kind = {}
+            index.each { |row| by_kind[row['kind'].to_s] = row['permalink'] unless by_kind.key?(row['kind'].to_s) }
+            set = {}
+            [base, *by_kind.values].each { |x| set[x] = true }
+            rest = index.map { |row| row['permalink'] }.reject { |x| set.key?(x) }
+            rng = MtRand.new(7) # PHP mt_srand(7) / mt_rand(): both editions screenshot the same pages
+            while set.size < n && !rest.empty?
+              set[rest.delete_at(rng.range(0, rest.size - 1))] = true
+            end
+            set.keys
           end
   aliases = migration_json(ws, 'crawl')['queries']
   aliases = {} unless aliases.is_a?(Hash)
-  h = [a.fetch('height', 3000).to_i, 1].max
+  h = (a['height'] || 3000).to_i
   mobile = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
   pairs = [['desktop', 1366, nil], ['mobile', 390, mobile]].flat_map do |vp, w, ua|
     paths.map do |p|
@@ -86,18 +98,18 @@ Dir.mktmpdir('wp2cf-ruby-compare') do |tmp|
       begin
         x, y = [old, new_img].map { |f| ScreenshotPNG.load(f) }
         ha, hb = [x, y].map { |im| playwright ? im[1] : ScreenshotPNG.content_height(im) }
-        file = "#{p == '/' ? 'home' : slugify(p)}-#{vp}.png"
+        file = "#{php_trim(p, '/') != '' ? slugify(p) : 'home'}-#{vp}.png"
         pct = ScreenshotPNG.compare(x, y, w, [[ha, hb].max, playwright ? 5000 : h].min, "#{out}/#{file}")
         row.merge!(diffPct: pct, heightOld: ha, heightNew: hb, image: "migration/compare/#{file}")
       rescue StandardError => e
-        row[:error] = e.message
+        logmsg("cannot read screenshot: #{e.message}") # PHP: load_png() fails → no diff for this row
       end
     end
     report << row
-    logmsg("compare #{vp} #{p} → #{row.key?(:diffPct) ? "#{row[:diffPct]}%" : row[:error] || 'screenshot failed'}")
+    logmsg("compare #{vp} #{p} → #{row.key?(:diffPct) ? php_float(row[:diffPct]) : row[:new]}%")
   end
 end
-report.sort_by! { |r| -r.fetch(:diffPct, 999) }
+report = report.each_with_index.sort_by { |r, i| [-r.fetch(:diffPct, 999), i] }.map(&:first) # stable, like usort
 write_json("#{out}/report.json", report)
 ok = report.filter_map { |r| r[:diffPct] }
-puts json_pretty(samples: report.size, avgDiffPct: ok.empty? ? nil : (ok.sum / ok.size.to_f).round(2), worst: report.first(6))
+puts php_json({ samples: report.size, avgDiffPct: ok.empty? ? nil : (ok.sum / ok.size.to_f).round(2), worst: report.first(6) }, pretty: true, unicode: false)

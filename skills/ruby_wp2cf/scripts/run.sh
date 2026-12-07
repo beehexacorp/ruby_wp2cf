@@ -12,9 +12,12 @@ MODE=(--sample); EXPORT_ARGS=()
 for arg; do if [[ "$arg" == --full ]]; then MODE=(); else EXPORT_ARGS+=("$arg"); fi; done
 mkdir -p "$WS"
 WS="$(cd "$WS" && pwd)"
-ruby "$B/survey.rb" "$URL" --out "$WS" >/dev/null
+# survey first: it checks that the site is WordPress; exit 3 = not WordPress (report already printed), stop here
+SURVEY_RC=0; ruby "$B/survey.rb" "$URL" --out "$WS" > /dev/null || SURVEY_RC=$?
+if [[ "$SURVEY_RC" == 3 ]]; then exit 3; elif [[ "$SURVEY_RC" != 0 ]]; then echo "[wp2cf] survey failed (exit $SURVEY_RC)"; exit "$SURVEY_RC"; fi
 ruby "$B/export.rb" --out "$WS" "${MODE[@]}" "${EXPORT_ARGS[@]}"
 ruby "$B/scaffold.rb" --out "$WS" > "$WS/migration/scaffold.json"
+cat "$WS/migration/scaffold.json" >&2
 ruby "$B/build.rb" --out "$WS" > "$WS/migration/build.log" 2>&1 || { tail -30 "$WS/migration/build.log"; exit 1; }
 ruby "$B/verify.rb" --out "$WS" >/dev/null || echo '[wp2cf] verify reported problems (migration/verify.json)' >&2
 if [[ "${WP2CF_NO_COMPARE:-}" != 1 ]]; then

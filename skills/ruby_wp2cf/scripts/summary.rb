@@ -1,6 +1,6 @@
 require_relative '../lib/util'
 
-ws = workspace(File.expand_path(ARGV[0] || '.'))
+ws = workspace((File.realpath(ARGV[0] || ".") rescue "."))
 s = migration_json(ws, 'survey')
 e = migration_json(ws, 'export')
 v = migration_json(ws, 'verify')

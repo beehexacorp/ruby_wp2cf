@@ -45,6 +45,46 @@ end
 def blank?(v) = v.nil? || v == false || v == '' || v == '0' || v == 0 || ((v.is_a?(Array) || v.is_a?(Hash)) && v.empty?)
 def present?(v) = !blank?(v)
 
+# PHP trim(): only " \t\n\r\0\x0B" (Ruby's strip also removes \f)
+PHP_WS = " \t\n\r\0\v".freeze
+def php_trim(s, chars = PHP_WS)
+  s = s.to_s
+  re = Regexp.escape(chars)
+  s.sub(/\A[#{re}]+/, '').sub(/[#{re}]+\z/, '')
+end
+
+def php_rtrim(s, chars = PHP_WS) = s.to_s.sub(/[#{Regexp.escape(chars)}]+\z/, '')
+
+# PCRE with /u (UTF + UCP): \s = \h, \v and Unicode Z (Ruby's \s is ASCII only)
+U_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u180e\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+U_SPACES = Regexp.new("#{U_SPACE}+")
+
+# PHP float → string as json_encode / echo write it with serialize_precision -1 (shortest repr, %.17G-style layout)
+def php_float(f)
+  return f.to_s if f.nan? || f.infinite?
+  return (1 / f).negative? ? '-0' : '0' if f.zero?
+  m = format('%.17e', f) # only for the sign; digits come from Ruby's shortest round-trip repr
+  r = f.abs.to_s # "123.45", "1.0e+20", "1.5e-07"
+  mant, exp = r.split('e')
+  ip, fp = mant.split('.')
+  digits = (ip + (fp || '')).sub(/\A0+/, '')
+  lead = ip.sub(/\A0+/, '').length
+  decpt = (exp ? exp.to_i : 0) + (lead.zero? ? -(fp.to_s[/\A0*/].length) : lead)
+  digits = digits.sub(/0+\z/, '')
+  digits = '0' if digits.empty?
+  neg = m.start_with?('-') ? '-' : ''
+  if decpt.negative? ? decpt < -3 : decpt > 17
+    e = decpt - 1
+    "#{neg}#{digits[0]}.#{digits.length > 1 ? digits[1..] : '0'}e#{e.negative? ? '-' : '+'}#{e.abs}"
+  elsif decpt <= 0
+    "#{neg}0.#{'0' * -decpt}#{digits}"
+  elsif digits.length <= decpt
+    "#{neg}#{digits}#{'0' * (decpt - digits.length)}"
+  else
+    "#{neg}#{digits[0, decpt]}.#{digits[decpt..]}"
+  end
+end
+
 def utf8(s)
   s = s.to_s.dup
   s.force_encoding(Encoding::UTF_8)
@@ -79,7 +119,7 @@ def http_request(url, accept: nil)
     req['Accept'] = accept || '*/*'
     res = http.start { |h| h.request(req) }
     headers = {}
-    res.each_header { |k, v| headers[k.downcase] = v }
+    res.to_hash.each { |k, v| headers[k.downcase] = Array(v).last.to_s.strip } # curl keeps the last of repeated headers
     if res.is_a?(Net::HTTPRedirection) && res['location'] && redirects < 8
       redirects += 1
       loc = res['location']
@@ -92,7 +132,9 @@ def http_request(url, accept: nil)
       cur = nxt
       next
     end
-    return { 'status' => res.code.to_i, 'url' => uri.to_s, 'body' => (res.body || '').b, 'headers' => headers, 'error' => '' }
+    final = uri.to_s
+    final = final.sub(%r{\A([a-z][a-z0-9+.-]*://[^/?#]*)(?=[?#]|\z)}i, '\\1/') # curl's effective URL has a path
+    return { 'status' => res.code.to_i, 'url' => final, 'body' => (res.body || '').b, 'headers' => headers, 'error' => '' }
   end
 end
 
@@ -109,7 +151,7 @@ def http_one(url, o = {})
   end
   s = r['status']
   # a 200 with an empty body (some origins do this under concurrent load) is a failed fetch, not an empty file
-  if s >= 200 && s < 300 && s != 204 && r['body'] == ''
+  if s >= 200 && s < 300 && s != 204 && r['body'] == '' && r['headers']['content-length'] != '0'
     r['status'] = 0
     r['error'] = 'empty body'
   end
@@ -189,36 +231,48 @@ def http_json(url)
   end
 end
 
-# ---------- JSON (byte-compatible with PHP json_encode(JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) ----------
-def php_json_value(v)
+# ---------- JSON (byte-compatible with PHP json_encode) ----------
+# Defaults = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE (U+2028/2029 are still escaped, as PHP does).
+# unicode: false → non-ASCII as lowercase \uXXXX; slashes: false → "\/". Empty maps are written as [] (PHP arrays),
+# maps with keys "0".."n-1" as lists, integral floats without ".0" (serialize_precision -1).
+JSON_ESC = { '"' => '\\"', '\\' => '\\\\', '/' => '\\/', "\b" => '\\b', "\f" => '\\f', "\n" => '\\n', "\r" => '\\r', "\t" => '\\t' }.freeze
+
+def php_json_str(s, slashes: true, unicode: true)
+  re = if unicode then slashes ? /["\\\x00-\x1f  ]/ : %r{["\\/\x00-\x1f  ]}
+       else slashes ? /["\\\x00-\x1f]|[^\x00-\x7f]/ : %r{["\\/\x00-\x1f]|[^\x00-\x7f]}
+       end
+  body = utf8(s).gsub(re) do |c|
+    JSON_ESC[c] || c.encode(Encoding::UTF_16BE).unpack('n*').map { |u| format('\\u%04x', u) }.join
+  end
+  "\"#{body}\""
+end
+
+def php_list_keys?(h) = h.each_key.with_index.all? { |k, i| k.to_s == i.to_s }
+
+def php_json(v, pretty: false, slashes: true, unicode: true, level: 0)
+  rec = ->(x) { php_json(x, pretty: pretty, slashes: slashes, unicode: unicode, level: level + 1) }
   case v
-  when Hash then v.empty? ? [] : v.to_h { |k, x| [k.to_s, php_json_value(x)] }
-  when Array then v.map { |x| php_json_value(x) }
-  when String then utf8(v)
-  else v
+  when nil then 'null'
+  when true then 'true'
+  when false then 'false'
+  when Integer then v.to_s
+  when Float then php_float(v)
+  when String, Symbol then php_json_str(v.to_s, slashes: slashes, unicode: unicode)
+  when Hash
+    return '[]' if v.empty?
+    return php_json(v.values, pretty: pretty, slashes: slashes, unicode: unicode, level: level) if php_list_keys?(v)
+    items = v.map { |k, x| "#{php_json_str(k.to_s, slashes: slashes, unicode: unicode)}:#{pretty ? ' ' : ''}#{rec.(x)}" }
+    pretty ? "{\n#{items.map { |i| '    ' * (level + 1) + i }.join(",\n")}\n#{'    ' * level}}" : "{#{items.join(',')}}"
+  when Array
+    return '[]' if v.empty?
+    items = v.map { |x| rec.(x) }
+    pretty ? "[\n#{items.map { |i| '    ' * (level + 1) + i }.join(",\n")}\n#{'    ' * level}]" : "[#{items.join(',')}]"
+  else php_json_str(v.to_s, slashes: slashes, unicode: unicode)
   end
 end
 
-def php_json_fix(s) = s.gsub("\u2028", '\u2028').gsub("\u2029", '\u2029')
-def json_enc(v) = php_json_fix(JSON.generate(php_json_value(v)))
-def json_pretty(v)
-  format_json = lambda do |value, level|
-    indent = '    ' * level
-    next_indent = indent + '    '
-    case value
-    when Hash
-      next '[]' if value.empty?
-      inner = value.map { |key, child| "#{next_indent}#{json_enc(key.to_s)}: #{format_json.call(child, level + 1)}" }
-      "{\n#{inner.join(",\n")}\n#{indent}}"
-    when Array
-      next '[]' if value.empty?
-      inner = value.map { |child| next_indent + format_json.call(child, level + 1) }
-      "[\n#{inner.join(",\n")}\n#{indent}]"
-    else json_enc(value)
-    end
-  end
-  format_json.call(v, 0)
-end
+def json_enc(v) = php_json(v)
+def json_pretty(v) = php_json(v, pretty: true)
 
 # ---------- files ----------
 def read_json(p, fallback = nil)
@@ -298,9 +352,27 @@ end
 def url_host(u) = parse_url(u)&.dig('host')
 def url_path(u) = parse_url(u)&.dig('path')
 
+# PHP html_entity_decode($s) (ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401): only `&name;` (HTML 4.01 names, so not
+# &apos;) and `&#n;` / `&#xh;` with the semicolon; code points HTML 4.01 does not allow stay encoded.
+HTML4_ENTITIES = Nokogiri::HTML4::EntityLookup.new
+def html4_cp_allowed?(c)
+  (c >= 0x20 && c <= 0x7E) || c == 0x0A || c == 0x09 || c == 0x0D || (c >= 0xA0 && c <= 0xD7FF) ||
+    (c >= 0xE000 && c <= 0x10FFFF && (c & 0xFFFF) < 0xFFFE && (c < 0xFDD0 || c > 0xFDEF))
+end
+
 def html_entity_decode(s)
   return s unless s.include?('&')
-  CGI.unescapeHTML(s)
+  s.gsub(/&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([A-Za-z0-9]+));/) do
+    m = Regexp.last_match
+    if m[3]
+      e = m[3] == 'apos' ? nil : HTML4_ENTITIES[m[3]]
+      e ? [e.value].pack('U') : m[0]
+    else
+      digits = m[1] || m[2]
+      c = digits.length > 8 && digits.sub(/\A0+/, '').length > 8 ? 0x110000 : digits.to_i(m[1] ? 10 : 16)
+      html4_cp_allowed?(c) ? [c].pack('U') : m[0]
+    end
+  end
 end
 
 def site_hosts(origin)
@@ -310,7 +382,7 @@ end
 
 # Resolve u against base like new URL(u, base). Returns parsed parts or nil.
 def resolve_url(u, base)
-  u = html_entity_decode(u.to_s).strip
+  u = php_trim(html_entity_decode(u.to_s))
   return nil if u == '' || u.match?(/\A(mailto|tel|javascript|data|sms):/i)
   u = "#{parse_url(base)&.dig('scheme') || 'https'}:#{u}" if u.start_with?('//')
   b = parse_url(base)
@@ -343,10 +415,25 @@ def enc_path(p) = p.split('/', -1).map { |x| rawurlencode(x) }.join('/')
 def site_path(u, base, hosts)
   p = resolve_url(u, base)
   return nil if !p || !hosts.include?(p['host'])
-  rawurldecode(p['path'])
+  decoded_path(p['path'])
 end
 
-CONTENT_QUERY = /\A(query-\d+-page|paged|page|page_id|p|cat|tag|author|m|year|monthnum|day|cpage|e-page-[\w-]+|product-page)\z/
+# Percent-decode a URL path and remove dot segments again, so an encoded "%2E%2E%2F" cannot climb out of the
+# site root (the path is used for file names). nil for paths with NUL bytes.
+def decoded_path(path)
+  d = rawurldecode(path)
+  return nil if d.include?("\0")
+  segs = []
+  d.split('/', -1).each do |x|
+    if x == '..' then segs.pop if segs.size > 1
+    elsif x != '.' then segs << x
+    end
+  end
+  d = segs.join('/')
+  d == '' || d[0] != '/' ? '/' + d.sub(%r{\A/+}, '') : d
+end
+
+CONTENT_QUERY = /\A(query-\d+-page|paged|page|page_id|p|cat|tag|author|m|year|monthnum|day|cpage|e-page-[\w-]+|product-page)\n?\z/ # PCRE $ also matches before a final \n
 
 # Static path for a same-site URL whose query string selects content, else nil:
 # /blogs/?query-9-page=2 → {from=>'/blogs/?query-9-page=2', to=>'/blogs/query-9-page/2/', base=>'/blogs/', key=>'query-9-page=2'}
@@ -354,13 +441,14 @@ def query_path(u, base, hosts)
   p = resolve_url(u, base)
   return nil if !p || !hosts.include?(p['host']) || blank?(p['query'])
   pairs = parse_str_pairs(p['query'])
-  kept = pairs.select { |k, v| k.match?(CONTENT_QUERY) && v.match?(/\A[\w-]+\z/) }
+  kept = pairs.select { |k, v| k.match?(CONTENT_QUERY) && v.match?(/\A[\w-]+\n?\z/) }
   return nil if kept.empty?
   kept = kept.each_with_index.sort_by { |(k, _), i| [k.b, i] }.map(&:first)
-  base_path = rawurldecode(p['path'])
+  base_path = decoded_path(p['path'])
+  return nil if base_path.nil?
   key = kept.map { |k, v| "#{k}=#{v}" }.join('&')
   dir = base_path.end_with?('/') ? base_path : "#{base_path}/"
-  to = dir + kept.map { |k, v| k.match?(/\A(paged|page)\z/) ? "page/#{v}/" : "#{k}/#{v}/" }.join
+  to = dir + kept.map { |k, v| k.match?(/\A(paged|page)\n?\z/) ? "page/#{v}/" : "#{k}/#{v}/" }.join
   { 'from' => "#{base_path}?#{key}", 'to' => to, 'base' => base_path, 'key' => key }
 end
 
@@ -372,8 +460,8 @@ end
 def relativize(s, hosts)
   hosts.each do |h|
     esc = Regexp.escape(h)
-    s = s.gsub(%r{https?:\\/\\/#{esc}(?:\\/|(?=["'\s?#)<,]|\z))}) { '\\/' }
-    s = s.gsub(%r{(?<![\w.\-])(?:https?:)?//#{esc}(?:/|(?=["'\s?#)<,]|\z))}) { '/' }
+    s = s.gsub(%r{https?:\\/\\/#{esc}(?:\\/|(?=["'\s?#)<,]|\n?\z))}) { '\\/' }
+    s = s.gsub(%r{(?<![\w.\-])(?:https?:)?//#{esc}(?:/|(?=["'\s?#)<,]|\n?\z))}) { '/' }
   end
   s
 end
@@ -385,6 +473,8 @@ def slugify(s)
   s = s[0, 80]
   s == '' ? 'item' : s
 end
+
+def strtolower(s) = s.to_s.tr('A-Z', 'a-z') # ASCII only, like PHP 8 strtolower
 
 def hash36(s) = Digest::SHA1.hexdigest(s.to_s.b)[0, 12].to_i(16).to_s(36)
 
@@ -457,20 +547,69 @@ def inner(n)
   buf
 end
 
+# Selectors behave like PHP's Dom (Lexbor): values of the attributes HTML lists as case-insensitive (rel, type,
+# hreflang, …) match ignoring ASCII case, class and id too in quirks mode, and querySelector does not look
+# inside <template> content.
+CI_ATTRS = %w[accept accept-charset align alink axis bgcolor charset checked clear codetype color compact declare defer dir
+              direction disabled enctype face frame hreflang http-equiv lang language link media method multiple nohref
+              noresize noshade nowrap readonly rel rev rules scope scrolling selected shape target text type valign
+              valuetype vlink].freeze
+UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.freeze
+LOWER = 'abcdefghijklmnopqrstuvwxyz'.freeze
+XPATH_CACHE = {}
+
+def ci_xpath(attr_expr, value) = "translate(#{attr_expr},'#{UPPER}','#{LOWER}')#{value.downcase}"
+
+def css_to_xpath(sel, prefix, quirks)
+  XPATH_CACHE[[sel, prefix, quirks]] ||= begin
+    visitor = Nokogiri::CSS::XPathVisitor.new(builtins: Nokogiri::CSS::XPathVisitor::BuiltinsConfig::NEVER, doctype: :html5, prefix: prefix)
+    Nokogiri::CSS.xpath_for(sel, visitor: visitor).map do |x|
+      x = x.gsub(/@([\w-]+)='([^']*)'/) do
+        m = Regexp.last_match
+        CI_ATTRS.include?(m[1]) || (quirks && m[1] == 'id') ? "translate(@#{m[1]},'#{UPPER}','#{LOWER}')='#{m[2].downcase}'" : m[0]
+      end
+      x = x.gsub(/(contains|starts-with)\(@([\w-]+),'([^']*)'\)/) do
+        m = Regexp.last_match
+        CI_ATTRS.include?(m[2]) ? "#{m[1]}(translate(@#{m[2]},'#{UPPER}','#{LOWER}'),'#{m[3].downcase}')" : m[0]
+      end
+      x = x.gsub(/contains\(concat\(' ',normalize-space\(@class\),' '\),'([^']*)'\)/) { "contains(translate(concat(' ',normalize-space(@class),' '),'#{UPPER}','#{LOWER}'),'#{Regexp.last_match(1).downcase}')" } if quirks
+      x
+    end.join(' | ')
+  end
+end
+
+def quirks?(n)
+  d = n.document
+  d.respond_to?(:quirks_mode) && d.quirks_mode.to_i == 1
+end
+
+def in_template?(el, root)
+  cur = el.parent
+  while cur && !cur.document?
+    return true if cur.name == 'template' && cur.element? && cur.namespace.nil?
+    break if cur == root
+    cur = cur.parent
+  end
+  false
+end
+
 def qsa(root, sel)
-  root.css(sel).to_a
+  root.xpath(css_to_xpath(sel, './/', quirks?(root))).reject { |el| in_template?(el, root) }
 rescue StandardError
   []
 end
 
-def qs(root, sel)
-  root.at_css(sel)
-rescue StandardError
-  nil
-end
+def qs(root, sel) = qsa(root, sel).first
 
+# Element.matches(): does el itself match? Simple selectors (no combinators) are tested on el alone.
 def matches?(el, sel)
-  el.matches?(sel)
+  return false unless el&.element?
+  simple = sel.gsub(/\[[^\]]*\]|"[^"]*"|'[^']*'|\([^)]*\)/, '').split(',').none? { |x| x.strip.match?(/[\s>+~]/) }
+  if simple
+    el.xpath(css_to_xpath(sel, 'self::', quirks?(el))).any?
+  else
+    el.document.xpath(css_to_xpath(sel, '//', quirks?(el))).include?(el)
+  end
 rescue StandardError
   false
 end
@@ -484,35 +623,29 @@ def closest(el, sel)
   nil
 end
 
-def body_of(doc) = doc.at_xpath('/html/body') || doc.at('body')
-def head_of(doc) = doc.at_xpath('/html/head') || doc.at('head')
-def text_content(n) = n ? n.content.to_s : ''
+def template?(n) = n.element? && n.name == 'template' && n.namespace.nil?
+
+# element children (a <template>'s content is not a child in PHP's DOM)
+def kids(e) = template?(e) ? [] : e.element_children.to_a
+
+def body_of(doc) = doc.at_xpath('/html/body')
+def head_of(doc) = doc.at_xpath('/html/head')
+
+# textContent: text of all descendant text nodes, except inside <template> content (and comments)
+def text_content(n)
+  return '' unless n
+  return n.content.to_s if n.text? || n.cdata?
+  return '' if n.comment? || template?(n)
+  buf = +''
+  n.children.each { |c| buf << text_content(c) }
+  buf
+end
+
 def esc_html(s) = s.to_s.gsub('&', '&amp;').gsub('<', '&lt;').gsub('>', '&gt;')
-def text_of(html) = text_content(body_of(dom("<body>#{html}"))).gsub(/\s+/, ' ').strip
+def text_of(html) = php_trim(text_content(body_of(dom("<body>#{html}"))).gsub(U_SPACES, ' '))
 
-# Paths from URLs/frontmatter must stay within their output tree.
-def safe_path?(path)
-  path.is_a?(String) && path.start_with?('/') && !path.match?(/[\\\x00-\x1f\x7f]/) &&
-    (path.split('/') & %w[. ..]).empty?
-end
-
-def output_path(root, path)
-  fail!("unsafe output path: #{path.inspect}") unless safe_path?(path)
-  current = root
-  fail!("symlink output directory: #{current}") if File.symlink?(current)
-  path.split('/').reject(&:empty?).each do |segment|
-    current = File.join(current, segment)
-    fail!("symlink output path: #{current}") if File.symlink?(current)
-  end
-  current
-end
-
-# Keep the previous generation, without mixing stale files into a new build.
-def rotate_output(path)
-  return unless File.exist?(path) || File.symlink?(path)
-  require 'securerandom'
-  File.rename(path, "#{path}.previous-#{SecureRandom.hex(6)}")
-end
+# PHP rrmdir(): remove an output tree before writing a new one
+def rrmdir(path) = FileUtils.rm_rf(path)
 
 def migration_json(ws, name, fallback = {})
   read_json("#{ws['root']}/migration/#{name}.json", fallback)

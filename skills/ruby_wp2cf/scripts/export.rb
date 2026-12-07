@@ -12,14 +12,19 @@ fail!('usage: export.rb --out <dir>', 2) if blank?(a['out'])
 ws = workspace(realpath_or(a['out']))
 survey = read_json(ws['survey'])
 fail!('run survey.rb first') unless survey
-fail!("not a WordPress site (see #{ws['survey']})", 3) if survey['isWordPress'] == false
+fail!("not a WordPress site (see #{ws['survey']}) — wp2cf only migrates WordPress", 3) if survey['isWordPress'] == false
 MAX = (a['max-pages'] || 5000).to_i
 CONC = (a['concurrency'] || 6).to_i
+fail!('--max-pages and --concurrency must be at least 1', 2) if MAX < 1 || CONC < 1
 SAMPLE = present?(a['sample'])
 origin = survey['origin']
 hosts = survey['hosts']
 input_url = survey['input'].start_with?('http') ? survey['input'] : "https://#{survey['input']}"
-base_path = (url_path(input_url) || '/').sub(%r{[^/]*\z}, '')
+# example.com/blog redirecting to /blog/: the crawl root is /blog/, not / (only this case; a homepage that
+# redirects elsewhere, e.g. / → /en/, keeps the root of the URL as typed)
+typed_path = present?(tp = url_path(input_url)) ? tp : '/'
+input_url = survey['homeUrl'] if !typed_path.end_with?('/') && url_path(survey['homeUrl'].to_s) == "#{typed_path}/"
+base_path = (present?(bp = url_path(input_url)) ? bp : '/').sub(%r{[^/]*\z}, '')
 base_path = '/' if base_path == ''
 assets = Assets.new(origin, hosts, ws['public'], 8, base_path)
 
@@ -108,7 +113,7 @@ if blank?(crawl)
   truncated = 0
   queries = {}
   enqueue = lambda do |p|
-    return if !safe_path?(p) || seen.key?(p)
+    return if blank?(p) || seen.key?(p)
     return if !p.start_with?(base_path) || p.match?(skip_re) || assets.asset?(p)
     if seen.size >= MAX
       truncated += 1
@@ -203,7 +208,14 @@ if blank?(crawl)
   main_text = lambda do |file|
     d = dom(File.binread("#{ws['raw']}/#{file}"))
     qsa(d, 'script, style, noscript, form').each(&:unlink)
-    text_content(body_of(d)).gsub(/\s+/, ' ').strip
+    # text plus image/link/embed targets (query strings dropped), so a page 2 with other images but the same
+    # captions is not mistaken for page 1
+    refs = []
+    qsa(d, 'img[src], img[data-src], source[srcset], a[href], iframe[src], video[src]').each do |n|
+      %w[src data-src srcset href].each { |k| refs << n[k].gsub(/\?[^\s,]*/, '') if n.key?(k) }
+    end
+    refs = refs.each_with_index.sort_by { |r, i| [r.b, i] }.map(&:first).uniq
+    php_trim(text_content(body_of(d)).gsub(U_SPACES, ' ')) + "\n" + refs.join("\n")
   end
   queries.to_a.each do |to, from|
     b = from.split('?')[0]
@@ -267,11 +279,11 @@ end
 read_raw = ->(p) { hide_noscript.(utf8(File.binread("#{ws['raw']}/#{crawl['pages'][p]}"))) }
 
 frag = lambda do |html, page_url|
-  h = relativize(restore_noscript.(html), hosts).strip
+  h = php_trim(relativize(restore_noscript.(html), hosts))
   next nil if h == ''
   id = hash36(h)
   fragments[id] ||= h
-  assets.collect(h, page_url)
+  assets.collect(h)
   id
 end
 
@@ -303,7 +315,7 @@ prepare = lambda do |p|
   end
   qsa(doc, '[data-nonce], [data-wp-nonce]').each { |n| n.remove_attribute('data-nonce'); n.remove_attribute('data-wp-nonce') }
   seo = qsa(doc, SEO_SEL).map { |e| outer(e) }.join("\n")
-  title = text_content(qs(doc, 'head title')).strip
+  title = php_trim(text_content(qs(doc, 'head title')))
   qsa(doc, SEO_SEL).each(&:unlink)
   # drop by src (external) or by id + opening code (inline) — never by a word buried in a config object
   # (e.g. a theme's settings JSON mentioning "recaptcha" must survive, the theme JS needs it)
@@ -329,11 +341,11 @@ prepare = lambda do |p|
   end
   m = meta[p]
   page_title = m ? text_of((m['title'].is_a?(Hash) ? m['title']['rendered'] : nil) || '') : ''
-  page_title = text_content(qs(doc, 'h1')).strip if page_title == ''
+  page_title = php_trim(text_content(qs(doc, 'h1'))) if blank?(page_title)
   body = body_of(doc)
   lang = doc.root && doc.root['lang']
   { 'doc' => doc, 'seo' => seo, 'title' => title, 'head' => head, 'foot' => foot, 'forms' => forms, 'pageTitle' => page_title,
-    'bodyClass' => (body && body['class'] || '').gsub(/\s+/, ' ').strip, 'lang' => present?(lang) ? lang : nil }
+    'bodyClass' => php_trim((body && body['class'] || '').gsub(/\s+/, ' ')), 'lang' => present?(lang) ? lang : nil }
 end
 
 # Remove page-specific noise so the same theme chrome hashes the same on every page.
@@ -341,7 +353,7 @@ normalize = lambda do |html, title|
   out = relativize(html, hosts)
   out = out.gsub(NAV_STATE, '')
   out = out.gsub(/\s+aria-current="page"/, '')
-  out = out.gsub(/class="([^"]*)"/) { %(class="#{Regexp.last_match(1).gsub(/\s+/, ' ').strip}") }
+  out = out.gsub(/class="([^"]*)"/) { %(class="#{php_trim(Regexp.last_match(1).gsub(/\s+/, ' '))}") }
   out = out.gsub(/\b(postid|page-id|post|term|category-id|tag-id|author-id)-\d+\b/) { "#{Regexp.last_match(1)}-0" }
   if title && title.length > 3
     vs = [title, esc_html(title), esc_html(title).gsub('"', '&quot;'), title.gsub("'", '&#8217;').gsub('–', '&#8211;'), esc_html(title).gsub("'", '&#8217;').gsub('–', '&#8211;')].uniq
@@ -350,13 +362,12 @@ normalize = lambda do |html, title|
   out
 end
 
-def kids(e) = e.element_children.to_a
-def own_text(e) = e.children.select { |n| n.type == Nokogiri::XML::Node::TEXT_NODE }.map(&:content).join.gsub(/\s+/, ' ').strip
+def own_text(e) = template?(e) ? '' : php_trim(e.children.select { |n| n.type == Nokogiri::XML::Node::TEXT_NODE }.map(&:content).join.gsub(/\s+/, ' '))
 def attrs_json(e) = json_enc(e.attribute_nodes.to_h { |at| [attr_qname(at), at.value] })
 
 # Element signature used to align children across pages: tag#id.firstClass (numbers normalized).
 def sig(e)
-  cls = (e['class'] || '').strip.split(/\s+/)[0] || ''
+  cls = php_trim(e['class'] || '').split(/\s+/, -1)[0] || ''
   "#{e.name}##{(e['id'] || '').gsub(/\d+/, '0')}.#{cls.gsub(/\d+/, '0')}"
 end
 
@@ -452,7 +463,7 @@ template_key = ->(cls) { cls.split(' ').select { |x| x.match?(TEMPLATE_CLASS) }.
 groups = {}
 page_paths.each do |p|
   m = read_raw.(p).match(/<body[^>]*class=["']([^"']*)["']/)
-  (groups[template_key.((m ? m[1] : '').gsub(/\s+/, ' ').strip)] ||= []) << p
+  (groups[template_key.(php_trim((m ? m[1] : '').gsub(/\s+/, ' ')))] ||= []) << p
 end
 root_path = {}
 groups.each do |k, ps|
@@ -501,7 +512,7 @@ groups.each do |k, ps|
 end
 
 # ---------- 4. Write content ----------
-rotate_output("#{ws['content']}/pages")
+rrmdir("#{ws['content']}/pages")
 # sample: links to pages that were not migrated go to the live site, so the demo has no dead links
 migrated = {}
 pages.each_key { |p| migrated[p.sub(%r{/+\z}, '').then { |x| x == '' ? '/' : x }] = true }
@@ -528,9 +539,20 @@ pages.each { |p, c| assets.collect(c['body'], url_of.call(p)) }
 cat_by_id = terms['categories'].to_h { |c| [c['id'], c['slug']] }
 tag_by_id = terms['tags'].to_h { |c| [c['id'], c['slug']] }
 user_by_id = terms['authors'].to_h { |c| [c['id'], c['slug']] }
-file_for = ->(p) do
-  t = p.gsub(%r{\A/+|/+\z}, '')
-  output_path("#{ws['content']}/pages", "/#{t.empty? ? 'index' : t}.html")
+# one file per page; build reads the permalink from the frontmatter, so a colliding name (/ and /index/, /a and /a/)
+# just gets a suffix instead of overwriting the other page
+used_files = {}
+file_for = lambda do |p|
+  name = p.gsub(%r{\A/+|/+\z}, '')
+  name = 'index' if blank?(name)
+  try = name
+  n = 2
+  while used_files.key?(strtolower(try))
+    try = "#{name}~#{n}"
+    n += 1
+  end
+  used_files[strtolower(try)] = true
+  "#{ws['content']}/pages/#{try}.html"
 end
 kind_of = lambda do |cls|
   h = ->(w) { cls.match?(/\b#{w}\b/) }
@@ -582,7 +604,6 @@ pages.each do |p, c|
     'head' => c['head'], 'foot' => c['foot'],
     'seo' => nz.(c['seo']) # raw: absolute URLs stay valid after DNS cutover
   }
-  fail!("unsafe permalink: #{p.inspect}") unless safe_path?(p)
   write_file(file_for.(p), frontmatter(fm, c['body']))
   index << { 'permalink' => p, 'kind' => fm['kind'], 'title' => fm['title'], 'date' => fm['date'], 'forms' => c['forms'].size, 'shell' => fm['shell'] }
 end
@@ -612,4 +633,4 @@ result = {
   'assets' => assets.summary, 'pagesWithForms' => index.count { |i| i['forms'] > 0 }
 }
 write_json("#{ws['root']}/migration/export.json", result)
-puts JSON.pretty_generate(php_json_value(result), indent: '    ')
+puts php_json(result, pretty: true, unicode: false)
