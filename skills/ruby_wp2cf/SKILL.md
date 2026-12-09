@@ -10,7 +10,7 @@ metadata:
 
 # ruby_wp2cf: WordPress → static site (Ruby) → Cloudflare Workers
 
-Command line: `wp2cf` (wp = WordPress, cf = Cloudflare); the same steps are available as `bin/wp2cf <command>`.
+Command line: `wp2cf` (stands for WP (WordPress) to CF (Cloudflare)); the same steps are available as `bin/wp2cf <command>`.
 
 Goal: the old site served statically from Cloudflare, **looking the same and
 keeping every URL**, no WordPress left. Input is only the public URL (no admin login, SSH or database dump).
